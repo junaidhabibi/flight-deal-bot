@@ -12,31 +12,21 @@ name: Flight deal scan
 #     every 2 hours  -> 13 runs/day  ->  ~1,950 min/month   (too close to 2,000)
 #     every 1 hour   -> 25 runs/day  ->  ~3,750 min/month   (public repo only)
 #
-# Cadence is set by the SerpApi free tier, not by GitHub. Each run spends one
-# search on a sweep of DFW -> all of Europe. The tier is 250/month and has to
-# cover verification too, so the budget is sized for SIX runs a day.
+# Cadence is set by the SerpApi free tier, not by GitHub. A scan spends one
+# search on a sweep of DFW -> all of Europe, and the tier is 250/month, so the
+# bot itself spaces scans out (scan.min_hours_between_scans in config.yml).
 
 on:
   schedule:
-    # Five scans, plus the digest run below = 6 runs/day.
+    # Wake up twice an hour; bot/main.py decides what is due.
     #
-    # This was "15 */4 * * *", which is SIX firings (00:15 ... 20:15) and
-    # with the 12:00 digest made SEVEN runs a day against a budget sized for
-    # six. The daily cap then silently skipped about one sweep every day,
-    # logged only as a warning -- and if the skipped run was the digest one,
-    # there was no digest at all that day. Dropping 12:15 lets the digest
-    # run do double duty.
-    - cron: "15 0,4,8,16,20 * * *"
-    # Daily digest at 12:00 UTC = 7am Central (CDT) / 6am (CST).
-    - cron: "0 12 * * *"
-    # Weekly "still alive" email, Sundays 13:00 UTC = 8am Central.
-    #
-    # This is the ONLY thing that catches the bot not running at all --
-    # GitHub disabling the schedule after 60 days, Actions switched off, the
-    # workflow file broken, the repo archived. No check inside the bot can
-    # fire when the bot isn't running, so the signal has to be a routine
-    # message whose ABSENCE is noticeable.
-    - cron: "0 13 * * 0"
+    # There used to be one trigger per job (five scans, a digest, a weekly
+    # email), each tied to its exact hour. By December 2026 GitHub was
+    # starting only 2-3 of the 6 daily runs, hours late, so the digest and
+    # weekly emails never fired. Extra wake-ups make up for dropped ones, and
+    # a wake-up with nothing due costs no SerpApi searches. Avoid :00 and
+    # :30, when GitHub's queue is busiest.
+    - cron: "17,47 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -128,23 +118,15 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
         run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python -m bot.main --scheduled
+            exit $?
+          fi
           ARGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             ARGS="$ARGS --dry-run"
           fi
-          # Sunday 13:00 UTC is the weekly heartbeat: send it and stop.
-          HOUR=$(date -u +%H)
-          DOW=$(date -u +%u)          # 7 = Sunday
-          if [ "$HOUR" = "13" ] && [ "$DOW" = "7" ]; then
-            python -m bot.main --heartbeat
-            exit $?
-          fi
-
-          # The 12:00 UTC run is the digest. Matched on the HOUR, not on the
-          # literal cron string: comparing against "0 12 * * *" meant any
-          # later edit to that line -- even whitespace -- would silently
-          # disable the digest forever, with no error anywhere.
-          if [ "$HOUR" = "12" ] || [ "${{ github.event.inputs.digest }}" = "true" ]; then
+          if [ "${{ github.event.inputs.digest }}" = "true" ]; then
             ARGS="$ARGS --digest"
           fi
           python -m bot.main $ARGS

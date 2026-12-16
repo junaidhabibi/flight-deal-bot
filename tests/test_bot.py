@@ -12,7 +12,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -3132,6 +3132,84 @@ class TestHeartbeatUsesTheRealBenchmark(unittest.TestCase):
         self.assertRegex(body, rf"Stockholm\s+best \$\s*567\s+needs \$\s*{needs:,.0f}.*vs Google")
         self.assertIn("EDI", body, "the cheapest unlisted routes are shown too")
         self.assertIn("no benchmark yet", body)
+
+
+class TestScheduledRunsSurviveLateStarts(unittest.TestCase):
+    """GitHub starts runs hours late. Nothing may depend on the start hour."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["SERPAPI_KEY"] = "fake-key"
+        self.cfg = Config.load(Path(__file__).resolve().parents[1] / "config.yml")
+        self.cfg._d["storage"]["db_path"] = f"{self.tmp.name}/s.db"
+        from bot.main import FlightDealBot
+        self.bot = FlightDealBot(self.cfg)
+        self.digests, self.beats, self.obs = [], 0, 35
+        self.bot.run = self._run
+        self.bot.heartbeat = self._beat
+
+    def tearDown(self):
+        self.bot.close(); self.tmp.cleanup()
+        os.environ.pop("SERPAPI_KEY", None)
+
+    def _run(self, send_digest=False):
+        self.digests.append(send_digest)
+        rid = self.bot.hist.start_run()
+        self.bot.hist.finish_run(rid, observations=self.obs)
+        with self.bot.hist._tx() as c:
+            c.execute("UPDATE runs SET started_at=? WHERE id=?", (self.now.isoformat(), rid))
+
+    def _beat(self):
+        self.beats += 1
+        return True
+
+    def wake(self, *when):
+        self.now = datetime(*when, tzinfo=timezone.utc)
+        self.bot.run_scheduled(self.now)
+
+    def test_digest_goes_out_on_a_late_run_and_only_once(self):
+        self.wake(2026, 12, 14, 11, 0)          # clears the first-ever digest
+        self.digests.clear()
+        self.wake(2026, 12, 14, 19, 28)         # seven hours late
+        self.wake(2026, 12, 14, 23, 50)
+        self.wake(2026, 12, 15, 4, 59)
+        self.assertEqual(self.digests, [True, False, False])
+        self.wake(2026, 12, 15, 13, 5)
+        self.assertEqual(self.digests[-1], True, "a new day, a new digest")
+
+    def test_empty_sweep_does_not_use_up_the_digest(self):
+        self.obs = 0
+        self.wake(2026, 12, 14, 12, 17)
+        self.obs = 35
+        self.wake(2026, 12, 14, 13, 47)
+        self.assertEqual(self.digests, [True, True])
+
+    def test_frequent_wakeups_do_not_scan_more_than_six_times_a_day(self):
+        for h in range(24):
+            for m in (17, 47):
+                self.wake(2026, 12, 16, h, m)
+        self.assertLessEqual(len(self.digests), 6)
+        self.assertGreaterEqual(len(self.digests), 5)
+
+    def test_weekly_email_survives_a_missed_sunday(self):
+        self.wake(2026, 12, 12, 9, 0)           # Saturday: first ever
+        self.assertEqual(self.beats, 1)
+        self.wake(2026, 12, 14, 2, 59)          # Monday, Sunday's run dropped
+        self.wake(2026, 12, 14, 9, 0)
+        self.assertEqual(self.beats, 2)
+
+    def test_failed_digest_email_is_retried(self):
+        self.bot.mail_failed = True
+        self.wake(2026, 12, 14, 12, 17)
+        self.bot.mail_failed = False
+        self.wake(2026, 12, 14, 17, 17)
+        self.wake(2026, 12, 14, 21, 47)
+        self.assertEqual(self.digests, [True, True, False])
+
+    def test_failed_weekly_email_is_retried(self):
+        self.bot.heartbeat = lambda: False
+        self.wake(2026, 12, 13, 14, 0)
+        self.assertIsNone(self.bot.hist.marker("heartbeat"))
 
 
 # ======================================================================

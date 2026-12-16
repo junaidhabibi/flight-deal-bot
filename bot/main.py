@@ -19,7 +19,7 @@ import re
 import sys
 import traceback
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from .baggage import POLICIES, BaggageAdvisor, BagSpec
@@ -95,6 +95,7 @@ class FlightDealBot:
         self.cfg = config
         self.dry_run = dry_run
         self.errors: List[str] = []
+        self.mail_failed = False
 
         self.hist = History(config.db_path)
         self.scorer = DealScorer(config, self.hist)
@@ -1005,6 +1006,57 @@ class FlightDealBot:
         log.info("Run %d done: %d candidates, %d emails", run_id, len(final), sent)
         return sent
 
+    # ---------- what is due ----------
+
+    def run_scheduled(self, now: Optional[datetime] = None) -> None:
+        """One scheduled wake-up: do whatever is due, and nothing else.
+
+        The digest used to go out only if a run happened to START between
+        12:00 and 12:59 UTC, and the weekly check-in only between 13:00 and
+        13:59 on a Sunday. GitHub began starting runs hours late in late
+        October 2026, so after Nov 21 no run landed in the digest hour and
+        eight routes' worth of deals were held for a digest that never came.
+
+        Now the first run at or after the due time sends it, however late
+        that run is. GitHub is asked to wake the bot often, and most
+        wake-ups find nothing due and stop without spending a search.
+        """
+        now = now or datetime.now(timezone.utc)
+
+        if self._due("heartbeat", _last_weekly(now, weekday=6, hour=13)):
+            if self.heartbeat() and not self.dry_run:
+                self.hist.mark("heartbeat", now)
+
+        if not self._scan_due(now):
+            log.info("Last scan is recent enough. Nothing to do this time.")
+            return
+
+        digest = self._due("digest", _last_daily(now, hour=12))
+        self.run(send_digest=digest)
+        # A sweep that came back empty had nothing to put in a digest, so it
+        # doesn't count, and neither does a digest that failed to send: the
+        # next run tries again. Repeats can't reach the
+        # inbox, because dispatch() drops deals it has already emailed.
+        last = self.hist.recent_runs(1)[0]
+        if digest and last["observations"] and not self.mail_failed and not self.dry_run:
+            self.hist.mark("digest", now)
+
+    def _due(self, name: str, since: datetime) -> bool:
+        done = self.hist.marker(name)
+        return done is None or done < since
+
+    def _scan_due(self, now: datetime) -> bool:
+        """Space scans out, so frequent wake-ups can't burn the quota."""
+        gap = float(self.cfg.scan.get("min_hours_between_scans", 3.75))
+        retry = float(self.cfg.scan.get("retry_empty_scan_hours", 1))
+        for i, row in enumerate(self.hist.recent_runs(50)):
+            age = (now - datetime.fromisoformat(row["started_at"])).total_seconds() / 3600
+            if i == 0 and age < retry:
+                return False
+            if row["observations"]:
+                return age >= gap
+        return True
+
     def heartbeat(self) -> bool:
         """A weekly "I am alive and here is what I have seen" email.
 
@@ -1273,6 +1325,7 @@ class FlightDealBot:
                     sent += 1
             except EmailError as e:
                 self._note_error(str(e))
+                self.mail_failed = True
 
         rss_sent: List[Any] = []
 
@@ -1287,6 +1340,7 @@ class FlightDealBot:
                     sent += 1
             except EmailError as e:
                 self._note_error(str(e))
+                self.mail_failed = True
 
         # Anything not already mailed above waits for the digest.
         held_rss = [i for i in rss_items if i not in rss_sent]
@@ -1302,6 +1356,7 @@ class FlightDealBot:
                     sent += 1
             except EmailError as e:
                 self._note_error(str(e))
+                self.mail_failed = True
         elif rest or held_rss:
             log.info(
                 "Holding %d deals and %d posts for the next digest",
@@ -1440,6 +1495,18 @@ class FlightDealBot:
         self.hist.close()
 
 
+def _last_daily(now: datetime, hour: int) -> datetime:
+    """The most recent moment the clock read hour:00 UTC."""
+    t = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    return t if t <= now else t - timedelta(days=1)
+
+
+def _last_weekly(now: datetime, weekday: int, hour: int) -> datetime:
+    """The most recent hour:00 UTC on that weekday (Monday=0, Sunday=6)."""
+    t = _last_daily(now, hour)
+    return t - timedelta(days=(t.weekday() - weekday) % 7)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Flight deal bot")
     parser.add_argument("--config", default="config.yml")
@@ -1458,6 +1525,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--heartbeat", action="store_true",
         help="send the weekly 'still alive' email (see heartbeat())",
+    )
+    parser.add_argument(
+        "--scheduled", action="store_true",
+        help="do whatever is due: scan, digest, weekly email (see run_scheduled())",
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
@@ -1495,6 +1566,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             print("Sent." if ok else "Failed.")
             return 0 if ok else 1
+
+        if args.scheduled:
+            bot.run_scheduled()
+            return 1 if bot.errors else 0
 
         bot.run(send_digest=args.digest)
         # An error is an error. This used to return 0 whenever any email had

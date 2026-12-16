@@ -93,6 +93,13 @@ CREATE TABLE IF NOT EXISTS route_insights (
     return_date    TEXT,
     fetched_at     TEXT NOT NULL
 );
+
+-- When each timed email last went out. GitHub starts scheduled runs late or
+-- not at all, so "is it due?" is answered from here, never from the clock.
+CREATE TABLE IF NOT EXISTS markers (
+    name          TEXT PRIMARY KEY,
+    marked_at     TEXT NOT NULL
+);
 """
 
 
@@ -600,6 +607,20 @@ class History:
                     json.dumps(errors or []),
                     run_id,
                 ),
+            )
+
+    def marker(self, name: str) -> Optional[datetime]:
+        """When `name` was last marked done, or None if it never was."""
+        row = self._conn.execute(
+            "SELECT marked_at FROM markers WHERE name=?", (name,)
+        ).fetchone()
+        return datetime.fromisoformat(row["marked_at"]) if row else None
+
+    def mark(self, name: str, when: Optional[datetime] = None) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO markers (name, marked_at) VALUES (?,?)",
+                (name, _iso(when or _utcnow())),
             )
 
     def run_count(self) -> int:

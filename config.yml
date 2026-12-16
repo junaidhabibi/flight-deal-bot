@@ -456,6 +456,10 @@ alerts:
 # Note: if you make the repo PUBLIC, GitHub Actions minutes are unlimited and
 # free, and you can raise these caps as high as you like.
 scan:
+  # GitHub wakes the bot about twice an hour, but it only spends a search when
+  # the last good scan is this old. 3.75h works out to at most 6 scans a day.
+  min_hours_between_scans: 3.75
+  retry_empty_scan_hours: 1
   # Roughly how many API requests one run may make. ~120 requests/minute in
   # practice, so 600 is about a 5-minute run.
   max_requests_per_run: 600
