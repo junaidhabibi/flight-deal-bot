@@ -32,10 +32,15 @@ origins:
     name: "Houston Intercontinental"
     aliases: ["Houston", "IAH"]
     weight: 0.90
-  - code: ORD
-    name: "Chicago O'Hare"
-    aliases: ["Chicago", "ORD", "O'Hare"]
-    weight: 0.80      # only worth it if the fare is spectacular
+  #
+  # NOTE: Chicago O'Hare (ORD) was removed 2027-01-01 at Junaid's request.
+  # It is not a drivable origin from Dallas, so a Chicago->Europe fare is
+  # not something he can use. It reached the inbox through the RSS matcher:
+  # relevant() keeps a deal post whose headline names any configured origin
+  # alias, and "Chicago" is in roughly every US deal feed. The SerpApi sweep
+  # had already been narrowed to DFW-only on 2026-09-19 for the same reason
+  # (the "ORD->KEF 40% off" false alarm measured against a Dallas baseline).
+  # If it ever goes back in, remember both paths have to be considered.
 
 # ---------- Where you want to go ----------
 # baseline_usd = what a normal-but-good round-trip economy fare costs from DFW,
