@@ -2507,11 +2507,21 @@ class TestRSSRespectsYourOrigins(unittest.TestCase):
         good = ["Dallas to Stockholm, Sweden for $412 roundtrip",
                 "Dallas/Fort Worth to Oslo, Norway for $430 roundtrip",
                 "Houston to Copenhagen, Denmark for $455 roundtrip",
-                "Chicago to Oslo, Norway for $389 roundtrip",
                 "Austin to Dublin, Ireland for $401 roundtrip"]
         ann, kept = self._judge(*good)
         self.assertEqual(len(kept), len(good),
                          "dropped a deal from an airport he actually uses")
+
+    def test_chicago_departures_are_not_emailed(self):
+        """Removed as an origin 2027-01-01: Chicago is not drivable from
+        Dallas, and "Chicago" appears in roughly every US deal feed, so it
+        was the single biggest source of irrelevant alerts."""
+        bad = ["Chicago to Oslo, Norway for $389 roundtrip",
+               "Chicago O'Hare to Stockholm, Sweden for $402 roundtrip",
+               "ORD to Dublin, Ireland for $377 roundtrip"]
+        _, kept = self._judge(*bad)
+        self.assertEqual(len(kept), 0,
+                         "still emailing Chicago departures")
 
     def test_dallas_is_matched_by_the_word_dallas(self):
         """The configured name is "Dallas/Fort Worth"; no headline says that."""
